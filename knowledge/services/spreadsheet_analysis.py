@@ -5,15 +5,17 @@ import hashlib
 import io
 import json
 from collections import Counter
+from datetime import timedelta
 from pathlib import PurePosixPath
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from knowledge.adapters.warehouse_assets import build_warehouse_asset_store
-from knowledge.models import AgentRun, AgentRunInput, ServicePrincipal
+from knowledge.core.settings import get_settings
+from knowledge.models import AgentRun, AgentRunInput, ServicePrincipal, WorkerStatus
 from knowledge.services.agent_run_artifacts import AgentRunArtifactService
 from knowledge.services.agent_run_manifests import AgentRunManifestService
 from knowledge.services.agent_run_progress import AgentRunProgressService
@@ -25,28 +27,87 @@ from knowledge.services.warehouse_access import WarehouseAccessService
 from knowledge.utils.time import utc_now
 
 
+class SpreadsheetAnalysisCancelled(Exception):
+    """Raised when a run reaches a stage boundary after cancellation."""
+
+
 class SpreadsheetAnalysisQueue:
     @staticmethod
-    def claim_next(db: Session) -> str | None:
+    def claim_next(db: Session, worker_name: str = "") -> str | None:
         candidate = db.scalar(
             select(AgentRun.id)
             .where(AgentRun.run_type == "spreadsheet_analysis")
             .where(AgentRun.status == "queued")
             .order_by(AgentRun.created_at.asc(), AgentRun.id.asc())
+            .limit(1)
+            .with_for_update(skip_locked=True)
         )
         if candidate is None:
             return None
+        now = utc_now()
         result = db.execute(
             update(AgentRun)
             .where(AgentRun.id == candidate)
             .where(AgentRun.status == "queued")
-            .values(status="running", started_at=utc_now(), manifest_sync_status="pending")
+            .values(
+                status="running",
+                started_at=now,
+                heartbeat_at=now,
+                claimed_by=worker_name or get_settings().worker_name,
+                manifest_sync_status="pending",
+            )
         )
         if (result.rowcount or 0) != 1:
             db.rollback()
             return None
         db.commit()
         return candidate
+
+    @staticmethod
+    def touch_heartbeat(db: Session, run_id: str, worker_name: str) -> bool:
+        now = utc_now()
+        result = db.execute(
+            update(AgentRun)
+            .where(AgentRun.id == run_id)
+            .where(AgentRun.run_type == "spreadsheet_analysis")
+            .where(AgentRun.status == "running")
+            .where(AgentRun.claimed_by == worker_name)
+            .values(heartbeat_at=now)
+        )
+        if (result.rowcount or 0) != 1:
+            db.rollback()
+            return False
+        db.execute(
+            update(WorkerStatus)
+            .where(WorkerStatus.worker_name == worker_name)
+            .values(last_seen_at=now, status="running")
+        )
+        db.commit()
+        return True
+
+    @staticmethod
+    def recover_stale_runs(db: Session) -> list[str]:
+        stale_before = utc_now() - timedelta(seconds=max(15, int(get_settings().worker_run_lease_ttl_seconds)))
+        candidates = list(
+            db.scalars(
+                select(AgentRun.id)
+                .where(AgentRun.run_type == "spreadsheet_analysis")
+                .where(AgentRun.status == "running")
+                .where(func.coalesce(AgentRun.heartbeat_at, AgentRun.started_at) < stale_before)
+            ).all()
+        )
+        progress = AgentRunProgressService()
+        recovered = []
+        for run_id in candidates:
+            if progress.fail_run(
+                db,
+                run_id,
+                "分析 Worker 心跳已过期，请重试分析任务",
+                retryable=True,
+                stale_before=stale_before,
+            ):
+                recovered.append(run_id)
+        return recovered
 
 
 class SpreadsheetAnalysisService:
@@ -84,11 +145,13 @@ class SpreadsheetAnalysisService:
             if input_item is None:
                 raise ValueError("spreadsheet input is missing")
             content = self._read_input(db, run, input_item)
+            self._ensure_run_active(db, run.id)
             self.progress.finish_step(db, step, metrics={"bytes": len(content), "sha256": input_item.sha256})
 
             self.progress.event(db, run.id, "run.progress", stage="profile", progress=30, message="正在识别表格结构")
             step = self.progress.start_step(db, run.id, "profile")
             profile = self._profile(input_item.warehouse_path, content)
+            self._ensure_run_active(db, run.id)
             self.progress.finish_step(
                 db,
                 step,
@@ -106,6 +169,7 @@ class SpreadsheetAnalysisService:
                 generated_by = {"provider": "caller", "promptVersion": "none"}
             else:
                 planning = self.planning_provider.generate(intent, profile)
+                self._ensure_run_active(db, run.id)
                 generated_by = dict(planning.generated_by)
                 if planning.plan is not None:
                     constraints["analysis_plan"] = planning.plan
@@ -127,6 +191,7 @@ class SpreadsheetAnalysisService:
             plan["generatedBy"] = generated_by
             output_formats = self._output_formats(constraints)
             plan["outputFormats"] = sorted(output_formats)
+            self._ensure_run_active(db, run.id)
             self.progress.finish_step(
                 db,
                 step,
@@ -139,12 +204,15 @@ class SpreadsheetAnalysisService:
                 step = self.progress.start_step(db, run.id, "execute")
                 rows = self._load_rows(input_item.warehouse_path, content)
                 result_rows = self.plans.execute(rows, plan)
+                self._ensure_run_active(db, run.id)
                 self.progress.finish_step(db, step, metrics={"inputRows": len(rows), "resultRows": len(result_rows)})
                 profile["analysis"] = {"mode": plan["mode"], "resultRowCount": len(result_rows)}
 
             self.progress.event(db, run.id, "run.progress", stage="publish", progress=75, message="正在生成分析产物")
             step = self.progress.start_step(db, run.id, "publish")
+            self._ensure_run_active(db, run.id)
             artifact_count = 0
+            self._ensure_run_active(db, run.id)
             self.artifacts.upload(
                 db,
                 principal,
@@ -160,6 +228,7 @@ class SpreadsheetAnalysisService:
                 metadata={"inputSha256": input_item.sha256},
             )
             artifact_count += 1
+            self._ensure_run_active(db, run.id)
             self.artifacts.upload(
                 db,
                 principal,
@@ -175,6 +244,7 @@ class SpreadsheetAnalysisService:
                 metadata={"inputSha256": input_item.sha256, "sampled": profile["sampled"]},
             )
             artifact_count += 1
+            self._ensure_run_active(db, run.id)
             summary = self._summary(run, profile)
             self.artifacts.upload(
                 db,
@@ -195,6 +265,7 @@ class SpreadsheetAnalysisService:
                 result_columns = plan["select"] or plan["groupBy"] or [item["alias"] for item in plan["aggregations"]]
                 if "csv" in output_formats:
                     result_content = self.plans.to_csv(result_rows, result_columns)
+                    self._ensure_run_active(db, run.id)
                     self.artifacts.upload(
                         db,
                         principal,
@@ -212,6 +283,7 @@ class SpreadsheetAnalysisService:
                     artifact_count += 1
                 if "xlsx" in output_formats:
                     xlsx_content = self.result_renderer.to_xlsx(result_rows, result_columns, plan)
+                    self._ensure_run_active(db, run.id)
                     self.artifacts.upload(
                         db,
                         principal,
@@ -230,6 +302,7 @@ class SpreadsheetAnalysisService:
                 chart = self.result_renderer.chart(result_rows, plan) if "png" in output_formats else None
                 if chart is not None:
                     chart_content, chart_metadata = chart
+                    self._ensure_run_active(db, run.id)
                     self.artifacts.upload(
                         db,
                         principal,
@@ -245,31 +318,28 @@ class SpreadsheetAnalysisService:
                         metadata={"inputSha256": input_item.sha256, **chart_metadata},
                     )
                     artifact_count += 1
+            self._ensure_run_active(db, run.id)
             self.progress.finish_step(db, step, metrics={"artifacts": artifact_count})
             run = self.run_service.finish_run(db, principal, run.id, "completed")
             self.progress.event(db, run.id, "run.completed", stage="completed", progress=100, message="表格分析已完成")
             return self.manifests.sync(db, run)
-        except Exception as exc:  # noqa: BLE001 - worker turns failures into run state
-            if step is not None and step.status == "running":
-                self.progress.fail_step(db, step, exc)
+        except SpreadsheetAnalysisCancelled:
             run = db.get(AgentRun, run_id) or run
-            if run.status == "running":
-                run.status = "failed"
-                run.error_summary = self._error(exc)
-                run.finished_at = utc_now()
-                run.manifest_sync_status = "pending"
-                db.commit()
-            self.progress.event(
-                db,
-                run.id,
-                "run.failed",
-                stage="failed",
-                progress=100,
-                message=self._error(exc),
-                retryable=isinstance(exc, (OSError, TimeoutError)),
-            )
+            return self.manifests.sync(db, run)
+        except Exception as exc:  # noqa: BLE001 - worker turns failures into run state
+            db.rollback()
+            self.progress.fail_run(db, run_id, self._error(exc), retryable=isinstance(exc, (OSError, TimeoutError)))
+            run = db.get(AgentRun, run_id) or run
             self.manifests.sync(db, run)
             return run
+
+    @staticmethod
+    def _ensure_run_active(db: Session, run_id: str) -> None:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == run_id).execution_options(populate_existing=True))
+        if run is None:
+            raise LookupError("spreadsheet analysis run not found")
+        if run.status != "running":
+            raise SpreadsheetAnalysisCancelled()
 
     def _read_input(self, db: Session, run: AgentRun, item: AgentRunInput) -> bytes:
         resolved = self.access.resolve_write_access(db, run.owner_wallet_address, item.warehouse_path)

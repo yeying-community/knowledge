@@ -16,7 +16,7 @@ from knowledge.db.session import SessionLocal, get_db
 from knowledge.models import AgentRun, AgentRunArtifact, AgentRunEvent, ServicePrincipal
 from knowledge.schemas.agent_runs import AgentRunArtifactRead, AgentRunEventRead, AgentRunRead, SpreadsheetAnalysisConstraints
 from knowledge.services.agent_run_manifests import AgentRunManifestService
-from knowledge.services.agent_runs import AgentRunService
+from knowledge.services.agent_runs import AgentRunConflictError, AgentRunService
 from knowledge.services.service_principals import ServicePrincipalService
 from knowledge.services.warehouse_access import WarehouseAccessService
 
@@ -96,6 +96,44 @@ def get_my_analysis_run(
     if run is None or run.owner_wallet_address != wallet_address or run.run_type != "spreadsheet_analysis":
         raise HTTPException(status_code=404, detail="analysis run not found")
     return run
+
+
+@router.post("/{run_id}/cancel", response_model=AgentRunRead)
+def cancel_my_analysis_run(
+    run_id: str,
+    wallet_address: str = Depends(get_current_wallet),
+    db: Session = Depends(get_db),
+) -> AgentRunRead:
+    run = _owned_run_or_404(db, wallet_address, run_id)
+    principal = db.get(ServicePrincipal, run.service_principal_id)
+    if principal is None:
+        raise HTTPException(status_code=404, detail="analysis run not found")
+    try:
+        cancelled = agent_run_service.finish_run(db, principal, run.id, "cancelled")
+        return manifest_service.sync(db, cancelled)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{run_id}/retry", response_model=AgentRunRead)
+def retry_my_analysis_run(
+    run_id: str,
+    wallet_address: str = Depends(get_current_wallet),
+    db: Session = Depends(get_db),
+) -> AgentRunRead:
+    run = _owned_run_or_404(db, wallet_address, run_id)
+    principal = db.get(ServicePrincipal, run.service_principal_id)
+    if principal is None:
+        raise HTTPException(status_code=404, detail="analysis run not found")
+    try:
+        retried = agent_run_service.retry_run(db, principal, run.id)
+        return manifest_service.sync(db, retried)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except AgentRunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _owned_run_or_404(db: Session, wallet_address: str, run_id: str) -> AgentRun:
