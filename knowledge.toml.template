@@ -9,6 +9,15 @@
 # Configure runtime values in this file. Process environment variables and dotenv files are ignored.
 # Unknown keys and invalid TOML stop startup. Production startup also rejects
 # placeholder secrets, DEBUG=true, and mock providers.
+#
+# Secret generation commands
+# --------------------------
+# Generate the JWT signing secret:
+#   openssl rand -hex 32
+# Generate the Fernet-compatible token encryption secret:
+#   python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+# Never commit generated values or replace an existing production key unless a
+# documented key rotation is in progress.
 
 [application]
 app_name = "knowledge"
@@ -17,7 +26,7 @@ debug = true                         # must be false outside development
 host = "127.0.0.1"
 port = 8002
 database_url = "postgresql://knowledge:knowledge@127.0.0.1:5432/knowledge?gssencmode=disable"  # replace with the target database
-jwt_secret = "replace-with-a-random-secret"   # replace before production
+jwt_secret = "replace-with-a-random-secret"   # generate with: openssl rand -hex 32
 jwt_algorithm = "HS256"
 access_token_expire_minutes = 60
 refresh_token_expire_minutes = 10080
@@ -52,12 +61,11 @@ warehouse_apps_prefix = "/apps"
 warehouse_api_base_url = ""
 warehouse_public_base_url = ""     # Warehouse browser origin that hosts /authorize
 warehouse_mock_root = ".mock_warehouse"
-warehouse_oauth_client_id = ""     # Registered confidential client ID in Warehouse
-warehouse_oauth_client_secret = "" # Registered confidential client secret in Warehouse
-warehouse_authorization_redirect_uri = "" # Registered HTTPS Knowledge callback URL
+warehouse_oauth_client_id = ""     # Published Node app ID (applications.uid), no shared client secret
+warehouse_authorization_redirect_uri = "" # Exact HTTPS callback registered in Node, e.g. https://knowledge.example/warehouse/authorize/callback
 s3_endpoint_url = ""             # legacy alias; prefer object_storage_endpoint
 s3_region = ""                   # legacy alias; prefer object_storage_region
-token_encryption_secret = ""         # required outside development; stable across releases
+token_encryption_secret = ""         # generate with the Python command above; stable across releases
 
 [vector_store]
 vector_store_mode = "db"             # "weaviate" to enable the ANN accelerator
