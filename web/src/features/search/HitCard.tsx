@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { SearchHit } from "../../api/endpoints/search";
+import { evidenceTypeLabel } from "../../api/endpoints/production";
 import { Badge } from "../../ui";
 
 function highlight(text: string, query: string) {
@@ -28,7 +29,7 @@ export function HitCard({ hit, kbId, query }: { hit: SearchHit; kbId: number; qu
   return (
     <article className="hit">
       <header className="hit-header">
-        <Badge tone={isFormal ? "info" : "neutral"}>{isFormal ? "正式知识" : "Evidence"}</Badge>
+        <Badge tone={isFormal ? "info" : "neutral"}>{isFormal ? "正式知识" : "资料片段"}</Badge>
         <span className="mono muted">score {hit.score.toFixed(3)}</span>
         <Badge status={hit.content_health_status} title="内容健康" />
         {hit.source_health_summary && hit.source_health_summary !== hit.content_health_status ? <Badge status={hit.source_health_summary} title="来源健康" /> : null}
@@ -40,8 +41,8 @@ export function HitCard({ hit, kbId, query }: { hit: SearchHit; kbId: number; qu
         </h4>
       ) : (
         <h4>
-          <Link to={`/knowledge/${kbId}/production?evidence=${hit.evidence_id}`}>Evidence #{hit.evidence_id}</Link>
-          {hit.evidence_type ? <span className="muted"> · {hit.evidence_type}</span> : null}
+          <Link to={`/knowledge/${kbId}/production?evidence=${hit.evidence_id}`}>资料片段 #{hit.evidence_id}</Link>
+          {hit.evidence_type ? <span className="muted"> · {evidenceTypeLabel(hit.evidence_type)}</span> : null}
         </h4>
       )}
       {body ? <p className="hit-body">{highlight(body, query)}</p> : null}

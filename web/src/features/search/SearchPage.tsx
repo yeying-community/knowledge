@@ -42,7 +42,7 @@ function KbSearch({ kbId }: { kbId: number }) {
         <div>
           <p className="eyebrow">Search lab</p>
           <h1>检索台</h1>
-          <p className="muted">输入关键词或问题即可检索已导入的原文。点击证据编号查看出处。</p>
+          <p className="muted">输入关键词或问题，查找已导入的资料片段和已发布知识。打开资料片段可以核对原文与出处。</p>
         </div>
       </header>
 
@@ -198,7 +198,7 @@ function SourceGovernancePanel({ kbId }: { kbId: number }) {
           资产与导入 →
         </Link>
       </div>
-      <p className="muted">缺失或变更的资产会影响引用可信度；检索可按「可用性」过滤这些来源。</p>
+      <p className="muted">来源文件缺失或已变更时，已导入内容可能与当前文件不同。可以按可用性筛选来源，并在「资产与导入」中重新导入。</p>
       {governance.isLoading ? <LoadingState /> : null}
       {governance.isError ? <ErrorState error={governance.error} fallback="加载来源健康失败" onRetry={() => void governance.refetch()} /> : null}
       {governance.data ? (
@@ -219,7 +219,7 @@ function SourceGovernancePanel({ kbId }: { kbId: number }) {
             columns={[
               { key: "path", header: "资产", render: (asset) => <span className="mono ellipsis" title={asset.asset_path}>{asset.asset_path}</span> },
               { key: "status", header: "可用性", width: "110px", render: (asset) => <Badge status={asset.availability_status} /> },
-              { key: "evidence", header: "Evidence", width: "80px", align: "right", render: (asset) => asset.evidence_count ?? 0 },
+              { key: "evidence", header: "资料片段", width: "90px", align: "right", render: (asset) => asset.evidence_count ?? 0 },
             ]}
           />
         </>

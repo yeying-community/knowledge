@@ -72,7 +72,7 @@ describe("knowledge base management", () => {
 
   it.each([
     ["has_enabled_sources", "扫描资料来源", "assets?tab=sources"],
-    ["has_scanned_assets", "构建证据", "production?tab=evidence"],
+    ["has_scanned_assets", "整理资料片段", "production?tab=evidence"],
     ["has_evidence", "立即检索", "search"],
     ["has_pending_candidates", "审核候选知识", "production?tab=candidates"],
     ["has_publishable_content", "发布第一个版本", "release"],
@@ -107,6 +107,7 @@ describe("knowledge base management", () => {
     renderRoutes(routes, "/knowledge/7/overview");
 
     expect(await screen.findByText("2026.10.01")).toBeInTheDocument();
+    expect(screen.getByText("文本块")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "检索已发布的知识" })).toHaveAttribute("href", "/knowledge/7/search");
     expect(screen.getByText("/apps/x/docs", { selector: ".mono" })).toBeInTheDocument();
     expect(screen.getByText("import")).toBeInTheDocument();

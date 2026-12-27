@@ -100,7 +100,10 @@ function TaskDrawer({ task, onClose }: { task: Task | null; onClose: () => void 
         <>
           {searchable > 0 && (task.status === "succeeded" || task.status === "partial_success") ? (
             <div className="panel-heading">
-              <strong>已生成 {searchable} 条可检索证据</strong>
+              <div>
+                <strong>已有资料可检索</strong>
+                <p className="muted">已生成 {searchable} 条资料片段</p>
+              </div>
               <Link className="primary-button kb-action-link" to={`/knowledge/${task.kb_id}/search`}>立即检索</Link>
             </div>
           ) : null}
@@ -155,7 +158,7 @@ function TaskDrawer({ task, onClose }: { task: Task | null; onClose: () => void 
                 { key: "file", header: "文件", render: (item) => <span className="ellipsis" title={item.source_path}>{item.file_name || item.source_path}</span> },
                 { key: "status", header: "状态", width: "100px", render: (item) => <Badge status={item.status} /> },
                 { key: "stage", header: "阶段", width: "110px", render: (item) => item.stage ?? "—" },
-                { key: "chunks", header: "Chunk", width: "70px", align: "right", render: (item) => item.processed_chunks ?? 0 },
+                { key: "chunks", header: "文本块", width: "70px", align: "right", render: (item) => item.processed_chunks ?? 0 },
                 { key: "duration", header: "耗时", width: "90px", align: "right", render: (item) => formatDuration(item.duration_ms) },
                 { key: "message", header: "说明", render: (item) => <span className="muted">{[item.error_type, item.message].filter(Boolean).join(" · ") || "—"}</span> },
               ]}
