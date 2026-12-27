@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-import knowledge.models
 from sqlalchemy import MetaData, UniqueConstraint, create_engine, inspect, text
 
 from knowledge.db.base import Base
@@ -12,7 +11,6 @@ from knowledge.db.schema_repair import repair_adopted_schema
 def test_schema_repair_restores_missing_tables_and_additive_columns() -> None:
     engine = create_engine("sqlite://")
     expected_tables = {
-        "warehouse_tool_credentials",
         "passport_subjects",
         "ontology_evidence_references",
         "ontology_objects",
@@ -60,7 +58,7 @@ def test_schema_repair_restores_missing_tables_and_additive_columns() -> None:
         assert inspector.has_table(table)
 
     expected_columns = {
-        "agent_runs": {"retry_of_run_id", "attempt", "claimed_by", "heartbeat_at"},
+        "agent_runs": {"retry_of_run_id", "attempt", "claimed_by", "heartbeat_at", "warehouse_kb_id", "warehouse_authorization_id"},
         "knowledge_items": {"kdg_domain", "kdg_layer"},
         "knowledge_item_revisions": {"language", "generated_by_json"},
         "passport_login_sessions": {"state", "audience", "nonce", "scopes", "identity_did"},

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { messageFor } from "../../api/client";
@@ -9,6 +9,7 @@ type AuthorizationCallback = { state: string; authorization_code?: string; error
 
 export function WarehouseAuthorizationCallbackPage() {
   const navigate = useNavigate();
+  const started = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [deniedKbId, setDeniedKbId] = useState<number | null>(null);
   const [pendingCompletion, setPendingCompletion] = useState<AuthorizationCallback | null>(null);
@@ -19,17 +20,24 @@ export function WarehouseAuthorizationCallbackPage() {
     try {
       const result = await warehouseApi.authorizations.complete(payload);
       setPendingCompletion(null);
+      const key = `knowledge:warehouse-return:${result.id}`;
+      const mode = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
       if (result.status === "denied") {
         setDeniedKbId(result.knowledge_base_id);
         return;
       }
-      navigate(`/knowledge/${result.knowledge_base_id}/assets?tab=bindings`, { replace: true, state: { warehouseAuthorizationId: result.id } });
+      const destination = mode === "analysis" ? `/runs?kb=${result.knowledge_base_id}`
+        : `/knowledge/${result.knowledge_base_id}/assets?tab=bindings`;
+      navigate(destination, { replace: true, state: { warehouseAuthorizationId: result.id, mode } });
     } catch (cause: unknown) {
       setError(messageFor(cause, "完成 Warehouse 授权失败"));
     }
   }
 
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     const state = fragment.get("state") ?? "";
     const code = fragment.get("code");
@@ -58,7 +66,7 @@ export function WarehouseAuthorizationCallbackPage() {
       <section className="panel">
         <p className="eyebrow">Warehouse 授权</p>
         <h1>授权请求已拒绝</h1>
-        <p className="muted">未创建 Warehouse 凭证，也不会从该目录读取资料。</p>
+        <p className="muted">本次没有连接目录，已有授权保持不变。</p>
         <button type="button" className="primary-button" onClick={() => navigate(`/knowledge/${deniedKbId}/assets?tab=bindings`, { replace: true })}>返回知识库绑定</button>
       </section>
     );

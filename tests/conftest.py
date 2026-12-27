@@ -21,9 +21,6 @@ database_url = os.environ.get(
 (_test_config_root / "knowledge.toml").write_text(
     "[application]\n"
     f"database_url = {json.dumps(database_url)}\n"
-    "[warehouse]\n"
-    'warehouse_gateway_mode = "mock"\n'
-    'warehouse_mock_root = "/tmp/knowledge_test_runtime/mock_warehouse"\n'
     "[vector_store]\n"
     'vector_store_mode = "db"\n'
     "[model]\n"
@@ -60,3 +57,45 @@ def reset_api_rate_limiter():
     rate_limiter.clear()
     yield
     rate_limiter.clear()
+
+
+@pytest.fixture
+def warehouse_files(monkeypatch):
+    """In-memory Warehouse Tool, isolated by the actual grant used on each call."""
+    import base64
+
+    from knowledge.adapters.warehouse_tool import WarehouseToolAssetStore
+    from knowledge.ports.storage import AssetStoreError
+
+    objects = {}
+
+    def call(self, context, name, arguments):
+        token = self._token(context)
+        assert not hasattr(context, "fallback_authorization")
+        path = arguments.get("path") or arguments["prefix"]
+        assert path.startswith(context.credential_root + "/")
+        files = objects.setdefault("wauth_" + token, {})
+        if name == "warehouse.object.put":
+            if path in files and not arguments.get("overwrite"):
+                raise AssetStoreError("conflict")
+            data = arguments["content"]
+            files[path] = base64.b64decode(data) if arguments["encoding"] == "base64" else data.encode()
+            return {"path": path, "size": len(files[path])}
+        if name == "warehouse.object.list":
+            return {"objects": [{"path": key, "size": len(value)} for key, value in files.items() if key.startswith(path)]}
+        if name == "warehouse.object.read":
+            if path not in files:
+                raise AssetStoreError("not_found")
+            return {"encoding": "base64", "content": base64.b64encode(files[path]).decode()}
+        raise AssertionError(name)
+
+    monkeypatch.setattr(WarehouseToolAssetStore, "_call", call)
+    return objects
+
+@pytest.fixture
+def directory_store(monkeypatch, tmp_path):
+    from knowledge.adapters.warehouse_tool import WarehouseToolAssetStore
+    from tests import helpers
+
+    monkeypatch.setattr(helpers, "store_root", tmp_path, raising=False)
+    monkeypatch.setattr(WarehouseToolAssetStore, "_call", helpers.directory_call)

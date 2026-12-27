@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from knowledge.adapters.warehouse_assets import build_warehouse_asset_store
+from knowledge.adapters.warehouse_tool import build_warehouse_asset_store
 from knowledge.core.settings import get_settings
 from knowledge.models import AgentRun, AgentRunInput, ServicePrincipal, WorkerStatus
 from knowledge.services.agent_run_artifacts import AgentRunArtifactService
@@ -121,7 +121,7 @@ class SpreadsheetAnalysisService:
         self.run_service = AgentRunService()
         self.progress = AgentRunProgressService()
         self.access = WarehouseAccessService()
-        self.asset_store = build_warehouse_asset_store(self.access.warehouse_gateway)
+        self.asset_store = build_warehouse_asset_store()
         self.artifacts = AgentRunArtifactService(run_service=self.run_service, warehouse_access_service=self.access)
         self.manifests = AgentRunManifestService(warehouse_access_service=self.access)
         self.plans = SpreadsheetPlanService()
@@ -342,7 +342,7 @@ class SpreadsheetAnalysisService:
             raise SpreadsheetAnalysisCancelled()
 
     def _read_input(self, db: Session, run: AgentRun, item: AgentRunInput) -> bytes:
-        resolved = self.access.resolve_write_access(db, run.owner_wallet_address, item.warehouse_path)
+        resolved = self.access.resolve_run_access(db, run, item.warehouse_path)
         content = self.asset_store.read(
             self.access.asset_context(run.owner_wallet_address, resolved),
             item.warehouse_path,
