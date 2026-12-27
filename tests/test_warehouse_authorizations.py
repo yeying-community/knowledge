@@ -11,23 +11,31 @@ import pytest
 from fastapi import HTTPException
 
 from knowledge.api.routes_warehouse import create_binding
-from knowledge.schemas.warehouse import SourceBindingCreateRequest
-from knowledge.services.source_registry import SourceRegistryService
-from knowledge.services.warehouse_scope import authorized_path_root, normalize_authorized_path
 from knowledge.core.settings import Settings
 from knowledge.db.session import SessionLocal
-from knowledge.models import KnowledgeBase, SourceBinding, WalletUser, WarehouseAuthorization
+from knowledge.models import (
+    KnowledgeBase,
+    SourceBinding,
+    WalletUser,
+)
+from knowledge.schemas.warehouse import SourceBindingCreateRequest
+from knowledge.services.source_registry import SourceRegistryService
 from knowledge.services.warehouse_access import WarehouseAccessService
-from knowledge.services.warehouse_authorizations import WarehouseAuthorizationError, WarehouseAuthorizationService
+from knowledge.services.warehouse_authorizations import (
+    WarehouseAuthorizationError,
+    WarehouseAuthorizationService,
+)
+from knowledge.services.warehouse_scope import (
+    authorized_path_root,
+    normalize_authorized_path,
+)
 from knowledge.utils.time import utc_now
 
 
 def _settings() -> Settings:
     return Settings(
-        warehouse_api_base_url="https://warehouse.example",
-        warehouse_public_base_url="https://warehouse.example",
-        warehouse_oauth_client_id="knowledge-test",
-        warehouse_authorization_redirect_uri="https://knowledge.example/warehouse/authorize/callback",
+        warehouse_base_url="https://warehouse.example/",
+        identity_app_id="knowledge-test",
         token_encryption_secret=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"),
     )
 
@@ -47,6 +55,7 @@ def test_authorization_create_exchange_replay_and_path_scoped_asset_access():
 
     def respond(request: httpx.Request) -> httpx.Response:
         calls.append(request)
+        assert request.url.host == "warehouse.example"
         if request.url.path.endswith("/clients/authorizations/war_warehouse_test:revoke"):
             assert request.headers["Authorization"] == "Bearer wts_sensitive_once"
             if sum(req.url.path.endswith(":revoke") for req in calls) == 1:
@@ -54,9 +63,9 @@ def test_authorization_create_exchange_replay_and_path_scoped_asset_access():
             return httpx.Response(200, json={"id": "war_warehouse_test", "status": "revoked"})
         assert "Authorization" not in request.headers
         assert json.loads(request.content)["appId"] == "knowledge-test"
+        assert json.loads(request.content)["redirectUri"] == "https://knowledge.example/warehouse/authorize/callback"
         if request.url.path.endswith("/integrations/authorizations"):
             body = json.loads(request.content)
-            assert body["redirectUri"] == "https://knowledge.example/warehouse/authorize/callback"
             assert request.headers["Idempotency-Key"]
             return httpx.Response(
                 201,
@@ -97,6 +106,7 @@ def test_authorization_create_exchange_replay_and_path_scoped_asset_access():
             expires_in=2592000,
             idempotency_key="create-request-0001",
             request_id="request-create-0001",
+            public_origin="https://knowledge.example",
         )
         create_body = json.loads(calls[0].content)
         state = create_body["state"]
@@ -112,6 +122,7 @@ def test_authorization_create_exchange_replay_and_path_scoped_asset_access():
             error=None,
             idempotency_key="complete-request-0001",
             request_id="request-complete-0001",
+            public_origin="https://knowledge.example",
         )
         assert active.status == "active"
         assert active.encrypted_secret != "wts_sensitive_once"
@@ -124,6 +135,7 @@ def test_authorization_create_exchange_replay_and_path_scoped_asset_access():
             error=None,
             idempotency_key="complete-request-0001",
             request_id="request-complete-0002",
+            public_origin="https://knowledge.example",
         )
         assert replay.id == active.id
         assert len([request for request in calls if request.url.path.endswith("codes:exchange")]) == 1
@@ -220,7 +232,16 @@ def test_authorization_completion_rejects_replay_with_different_idempotency_key(
     service = WarehouseAuthorizationService(settings=_settings(), client=client)
     with SessionLocal() as db:
         kb_id = _create_owner_and_kb(db, wallet)
-        item = service.create(db, wallet_address=wallet, kb_id=kb_id, scopes=["asset:read"], expires_in=86400, idempotency_key="create-denied-0001", request_id="request-denied-0001")
+        item = service.create(
+            db,
+            wallet_address=wallet,
+            kb_id=kb_id,
+            scopes=["asset:read"],
+            expires_in=86400,
+            idempotency_key="create-denied-0001",
+            request_id="request-denied-0001",
+            public_origin="https://knowledge.example",
+        )
         state = json.loads(calls[0].content)["state"]
         denied = service.complete(
             db,
@@ -230,6 +251,7 @@ def test_authorization_completion_rejects_replay_with_different_idempotency_key(
             error="access_denied",
             idempotency_key="complete-denied-0001",
             request_id="request-denied-0001",
+            public_origin="https://knowledge.example",
         )
         assert denied.status == "denied"
         replay = service.complete(
@@ -240,6 +262,7 @@ def test_authorization_completion_rejects_replay_with_different_idempotency_key(
             error="access_denied",
             idempotency_key="complete-denied-0001",
             request_id="request-denied-0002",
+            public_origin="https://knowledge.example",
         )
         assert replay.status == "denied"
         with pytest.raises(WarehouseAuthorizationError, match="already recorded"):
@@ -251,6 +274,7 @@ def test_authorization_completion_rejects_replay_with_different_idempotency_key(
                 error="access_denied",
                 idempotency_key="different-key-0001",
                 request_id="request-denied-0003",
+                public_origin="https://knowledge.example",
             )
         db.delete(item)
         db.delete(db.get(KnowledgeBase, kb_id))
@@ -285,8 +309,26 @@ def test_authorization_creation_retries_with_same_state_and_pkce_verifier():
     with SessionLocal() as db:
         kb_id = _create_owner_and_kb(db, wallet)
         with pytest.raises(WarehouseAuthorizationError):
-            service.create(db, wallet_address=wallet, kb_id=kb_id, scopes=["asset:read"], expires_in=86400, idempotency_key="create-retry-0001", request_id="retry-first")
-        retry = service.create(db, wallet_address=wallet, kb_id=kb_id, scopes=["asset:read"], expires_in=86400, idempotency_key="create-retry-0001", request_id="retry-second")
+            service.create(
+                db,
+                wallet_address=wallet,
+                kb_id=kb_id,
+                scopes=["asset:read"],
+                expires_in=86400,
+                idempotency_key="create-retry-0001",
+                request_id="retry-first",
+                public_origin="https://knowledge.example",
+            )
+        retry = service.create(
+            db,
+            wallet_address=wallet,
+            kb_id=kb_id,
+            scopes=["asset:read"],
+            expires_in=86400,
+            idempotency_key="create-retry-0001",
+            request_id="retry-second",
+            public_origin="https://knowledge.example",
+        )
         first_body = json.loads(calls[0].content)
         second_body = json.loads(calls[1].content)
         assert first_body["state"] == second_body["state"]
@@ -309,3 +351,16 @@ def test_authorization_paths_require_concrete_asset_directories(path):
     with pytest.raises(ValueError):
         normalize_authorized_path(path)
     assert authorized_path_root("/apps/demo/report.md", [path]) is None
+
+
+@pytest.mark.parametrize("url", [
+    "https://other.example/authorize?requestid=abc",
+    "https://warehouse.example/authorize?requestid=different",
+    "https://warehouse.example/authorize?requestid=abc&requestid=abc",
+    "https://warehouse.example/authorize?requestid=abc#fragment",
+    "https://warehouse.example/authorize",
+])
+def test_authorization_link_is_bound_to_warehouse_and_request(url: str):
+    with httpx.Client() as client:
+        service = WarehouseAuthorizationService(settings=_settings(), client=client)
+        assert not service._is_warehouse_url(url, "abc")

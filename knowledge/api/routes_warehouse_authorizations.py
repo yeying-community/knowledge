@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
 
-from knowledge.api.deps import get_current_wallet
+from knowledge.api.deps import get_current_wallet, public_request_origin
 from knowledge.db.session import get_db
 from knowledge.models import WarehouseAuthorization
 from knowledge.schemas.warehouse import (
@@ -18,9 +18,11 @@ from knowledge.schemas.warehouse import (
     WarehouseAuthorizationListResponse,
     WarehouseAuthorizationRead,
 )
-from knowledge.services.warehouse_authorizations import WarehouseAuthorizationError, WarehouseAuthorizationService
+from knowledge.services.warehouse_authorizations import (
+    WarehouseAuthorizationError,
+    WarehouseAuthorizationService,
+)
 from knowledge.utils.time import utc_now
-
 
 router = APIRouter(tags=["warehouse_authorizations"])
 authorization_service = WarehouseAuthorizationService()
@@ -71,6 +73,7 @@ def create_warehouse_authorization(
             expires_in=payload.expires_in,
             idempotency_key=idempotency_key,
             request_id=request.state.request_id,
+            public_origin=public_request_origin(request),
         )
     except WarehouseAuthorizationError as exc:
         _raise_service_error(exc)
@@ -170,6 +173,7 @@ def complete_warehouse_authorization(
             error=payload.error,
             idempotency_key=idempotency_key,
             request_id=request.state.request_id,
+            public_origin=public_request_origin(request),
         )
     except WarehouseAuthorizationError as exc:
         _raise_service_error(exc)
